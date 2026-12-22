@@ -1,0 +1,351 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+  <title>Neon Drift — dodge the walls, grab the orbs</title>
+  <meta name="description" content="Neon Drift: a fast 3D arcade game. Ride a glowing light bike down a neon track, switch lanes to dodge walls and grab energy orbs. Desktop and mobile." />
+  <style>
+    * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+    html, body { margin: 0; height: 100%; overflow: hidden; background: #05010a; color: #eafcff;
+      font-family: "Trebuchet MS", "Segoe UI", Arial, sans-serif; user-select: none; touch-action: none; }
+    canvas { display: block; }
+    .ui { position: fixed; pointer-events: none; z-index: 5; }
+    #hud { top: 12px; left: 14px; right: 14px; display: flex; justify-content: space-between; font-size: 14px; text-shadow: 0 0 8px #0ff; }
+    #hud b { color: #6ff9ff; }
+    #hud .r { color: #ffb3f2; }
+    .screen { position: fixed; inset: 0; z-index: 20; display: flex; flex-direction: column; align-items: center; justify-content: center;
+      text-align: center; padding: 24px; background: radial-gradient(circle at 50% 40%, rgba(30, 5, 50, .88), rgba(3, 0, 8, .97)); }
+    .screen h1 { font-size: clamp(36px, 9vw, 74px); margin: 0 0 6px; letter-spacing: 6px; color: #6ff9ff;
+      text-shadow: 0 0 18px #00e5ff, 0 0 42px #ff2bd6; font-family: Verdana, "Trebuchet MS", sans-serif; }
+    .screen p { max-width: 480px; line-height: 1.55; color: #c9b8e6; font-size: 15px; margin: 6px 0; }
+    .go { margin-top: 18px; padding: 14px 36px; font-size: 18px; font-weight: 700; cursor: pointer;
+      background: linear-gradient(90deg, #00d5ff, #ff2bd6); color: #06020c; border: 0; border-radius: 12px; letter-spacing: 2px;
+      box-shadow: 0 0 26px rgba(255, 43, 214, .45); }
+    .hide { display: none !important; }
+    #flash { inset: 0; background: #ff2bd6; opacity: 0; z-index: 15; transition: opacity .12s; }
+  </style>
+  <script type="importmap">
+  { "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js" } }
+  </script>
+</head>
+<body>
+  <div id="hud" class="ui"><span>Score <b id="score">0</b></span><span class="r">Best <b id="best" style="color:#ffb3f2">0</b> · Speed <b id="spd" style="color:#ffb3f2">0</b></span></div>
+  <div id="flash" class="ui"></div>
+
+  <div id="start" class="screen">
+    <h1>NEON DRIFT</h1>
+    <p>Ride the light bike down the grid. Switch lanes to dodge the walls and grab the blue orbs.</p>
+    <p><b>Desktop:</b> A / D or the arrow keys.<br/><b>Phone:</b> tap the left or right half of the screen.</p>
+    <button class="go" id="goBtn">START</button>
+  </div>
+
+  <div id="end" class="screen hide">
+    <h1 id="endTitle" style="color:#ff7b8a;text-shadow:0 0 18px #ff2b5e">CRASHED</h1>
+    <p id="endText"></p>
+    <button class="go" id="againBtn">RIDE AGAIN</button>
+  </div>
+
+  <script type="module">
+    import * as THREE from 'three';
+
+    // ---------- renderer ----------
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.8));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.15;
+    document.body.insertBefore(renderer.domElement, document.body.firstChild);
+
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(0x04010a);
+    scene.fog = new THREE.FogExp2(0x070214, 0.022);
+
+    const camera = new THREE.PerspectiveCamera(62, window.innerWidth / window.innerHeight, 0.1, 200);
+    camera.position.set(0, 4.6, 8.2);
+    camera.lookAt(0, 1.0, -8);
+
+    scene.add(new THREE.HemisphereLight(0x8a6bff, 0x14061e, 0.9));
+    const key = new THREE.DirectionalLight(0x9fd8ff, 1.4); key.position.set(4, 10, 6); scene.add(key);
+    const sun = new THREE.PointLight(0xff2bd6, 60, 40, 1.6); sun.position.set(0, 3.2, 2); scene.add(sun);
+
+    // ---------- track ----------
+    const LANES = [-2.4, 0, 2.4];
+    const TRACK_W = 9.5;
+    const GRID_CELL = 2;
+    const grid = new THREE.GridHelper(240, 120, 0x2ef2ff, 0x7b2bff);
+    grid.material.transparent = true; grid.material.opacity = 0.75;
+    grid.position.y = 0.01;
+    scene.add(grid);
+    // side rails
+    const railMat = new THREE.MeshBasicMaterial({ color: 0x2ef2ff });
+    const railL = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.14, 240), railMat); railL.position.set(-TRACK_W / 2, 0.08, -100); scene.add(railL);
+    const railR = railL.clone(); railR.position.x = TRACK_W / 2; scene.add(railR);
+    const railMat2 = new THREE.MeshBasicMaterial({ color: 0xff2bd6 });
+    const railL2 = new THREE.Mesh(new THREE.BoxGeometry(0.1, 0.1, 240), railMat2); railL2.position.set(-TRACK_W / 2 - 0.6, 0.05, -100); scene.add(railL2);
+    const railR2 = railL2.clone(); railR2.position.x = TRACK_W / 2 + 0.6; scene.add(railR2);
+    // horizon glow
+    const glowMat = new THREE.MeshBasicMaterial({ color: 0xff2bd6, transparent: true, opacity: 0.35 });
+    const horizon = new THREE.Mesh(new THREE.PlaneGeometry(120, 10), glowMat); horizon.position.set(0, 5, -120); scene.add(horizon);
+
+    // ---------- bike ----------
+    const bike = new THREE.Group();
+    const bodyMat = new THREE.MeshStandardMaterial({ color: 0x12081f, emissive: 0x2ef2ff, emissiveIntensity: 1.3, roughness: 0.3, metalness: 0.6 });
+    const body = new THREE.Mesh(new THREE.BoxGeometry(0.9, 0.34, 2.3), bodyMat); body.position.y = 0.62; bike.add(body);
+    const nose = new THREE.Mesh(new THREE.ConeGeometry(0.42, 1.0, 4), bodyMat); nose.rotation.x = -Math.PI / 2; nose.rotation.y = Math.PI / 4; nose.position.set(0, 0.62, -1.55); bike.add(nose);
+    const seatMat = new THREE.MeshBasicMaterial({ color: 0xff2bd6 });
+    const stripL = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.08, 2.0), seatMat); stripL.position.set(-0.47, 0.55, 0); bike.add(stripL);
+    const stripR = stripL.clone(); stripR.position.x = 0.47; bike.add(stripR);
+    const engineMat = new THREE.MeshBasicMaterial({ color: 0xfff27a });
+    const engine = new THREE.Mesh(new THREE.SphereGeometry(0.2, 12, 10), engineMat); engine.scale.set(1.4, 0.8, 1.1); engine.position.set(0, 0.62, 1.2); bike.add(engine);
+    const rider = new THREE.Mesh(new THREE.CapsuleGeometry(0.26, 0.7, 6, 12), new THREE.MeshStandardMaterial({ color: 0x1a1030, emissive: 0x7b2bff, emissiveIntensity: 0.9, roughness: 0.4 }));
+    rider.position.set(0, 1.32, 0.15); rider.rotation.x = 0.55; bike.add(rider);
+    const helmet = new THREE.Mesh(new THREE.SphereGeometry(0.27, 14, 10), new THREE.MeshStandardMaterial({ color: 0x0c0618, emissive: 0x2ef2ff, emissiveIntensity: 1.6, roughness: 0.25 }));
+    helmet.position.set(0, 1.78, -0.08); bike.add(helmet);
+    const visor = new THREE.Mesh(new THREE.BoxGeometry(0.3, 0.09, 0.2), new THREE.MeshBasicMaterial({ color: 0xff2bd6 })); visor.position.set(0, 1.8, -0.28); bike.add(visor);
+    const bikeLight = new THREE.PointLight(0x2ef2ff, 12, 10, 1.6); bikeLight.position.set(0, 1.2, -1.4); bike.add(bikeLight);
+    scene.add(bike);
+
+    // ---------- light trail ----------
+    const TRAIL_N = 26;
+    const trail = [];
+    const trailGeo = new THREE.PlaneGeometry(0.16, 1.1);
+    for (let i = 0; i < TRAIL_N; i++) {
+      const m = new THREE.Mesh(trailGeo, new THREE.MeshBasicMaterial({ color: 0xff2bd6, transparent: true, opacity: 0, depthWrite: false }));
+      m.rotation.x = -Math.PI / 2; m.position.set(0, 0.04, 3); m.visible = false;
+      scene.add(m);
+      trail.push({ mesh: m, life: 0 });
+    }
+    let trailT = 0;
+
+    // ---------- obstacles ----------
+    const OB_N = 16;
+    const obstacles = [];
+    const obMat = new THREE.MeshStandardMaterial({ color: 0x2a0a14, emissive: 0xff3b5c, emissiveIntensity: 1.5, roughness: 0.4 });
+    const obEdgeMat = new THREE.MeshBasicMaterial({ color: 0xffd2a8 });
+    for (let i = 0; i < OB_N; i++) {
+      const g = new THREE.Group();
+      const wall = new THREE.Mesh(new THREE.BoxGeometry(2.05, 1.5, 0.42), obMat); wall.position.y = 0.75; g.add(wall);
+      const cap = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.1, 0.5), obEdgeMat); cap.position.y = 1.55; g.add(cap);
+      const base = new THREE.Mesh(new THREE.BoxGeometry(2.15, 0.12, 0.6), new THREE.MeshBasicMaterial({ color: 0xff3b5c })); base.position.y = 0.06; g.add(base);
+      g.visible = false; scene.add(g);
+      obstacles.push({ g, lane: 0, z: 0, active: false });
+    }
+
+    // ---------- orbs ----------
+    const ORB_N = 8;
+    const orbs = [];
+    const orbMat = new THREE.MeshStandardMaterial({ color: 0x0a2a3a, emissive: 0x2ef2ff, emissiveIntensity: 2.2, roughness: 0.2 });
+    for (let i = 0; i < ORB_N; i++) {
+      const m = new THREE.Mesh(new THREE.IcosahedronGeometry(0.34, 1), orbMat);
+      const halo = new THREE.Mesh(new THREE.SphereGeometry(0.6, 12, 10), new THREE.MeshBasicMaterial({ color: 0x2ef2ff, transparent: true, opacity: 0.25, depthWrite: false }));
+      m.add(halo);
+      const t = new THREE.PointLight(0x2ef2ff, 4, 5, 1.6); m.add(t);
+      m.visible = false; scene.add(m);
+      orbs.push({ m, lane: 0, z: 0, active: false, ph: Math.random() * 6 });
+    }
+
+    // ---------- audio (tiny synth) ----------
+    let AC = null;
+    function initAudio() { if (!AC) { try { AC = new (window.AudioContext || window.webkitAudioContext)(); } catch (e) { AC = null; } } if (AC && AC.state === 'suspended') AC.resume(); }
+    function beep(freq, dur, type, vol, slideTo) {
+      if (!AC) return;
+      const o = AC.createOscillator(), g = AC.createGain();
+      o.type = type || 'square'; o.frequency.setValueAtTime(freq, AC.currentTime);
+      if (slideTo) o.frequency.exponentialRampToValueAtTime(slideTo, AC.currentTime + dur);
+      g.gain.setValueAtTime(vol || 0.08, AC.currentTime);
+      g.gain.exponentialRampToValueAtTime(0.0001, AC.currentTime + dur);
+      o.connect(g); g.connect(AC.destination); o.start(); o.stop(AC.currentTime + dur + 0.02);
+    }
+
+    // ---------- state ----------
+    const P = {
+      running: false, over: false, lane: 1, x: 0, speed: 14, dist: 0, score: 0, orbsGot: 0,
+      spawnZ: -70, orbZ: -40, shake: 0, time: 0,
+      best: Number(localStorage.getItem('neondrift_best') || 0),
+    };
+    const el = {
+      score: document.getElementById('score'), best: document.getElementById('best'), spd: document.getElementById('spd'),
+      start: document.getElementById('start'), end: document.getElementById('end'), endTitle: document.getElementById('endTitle'),
+      endText: document.getElementById('endText'), again: document.getElementById('againBtn'), go: document.getElementById('goBtn'),
+      flash: document.getElementById('flash'),
+    };
+    el.best.textContent = String(P.best);
+
+    function reset() {
+      P.running = true; P.over = false; P.lane = 1; P.x = 0; P.speed = 14; P.dist = 0; P.score = 0; P.orbsGot = 0;
+      P.spawnZ = -60; P.orbZ = -30; P.shake = 0; P.time = 0;
+      for (const o of obstacles) { o.active = false; o.g.visible = false; }
+      for (const o of orbs) { o.active = false; o.m.visible = false; }
+      for (const t of trail) { t.life = 0; t.mesh.visible = false; }
+      bike.position.set(0, 0, 0); bike.rotation.set(0, 0, 0);
+      el.start.classList.add('hide'); el.end.classList.add('hide');
+      el.flash.style.opacity = 0;
+    }
+    function endGame() {
+      P.running = false; P.over = true;
+      P.shake = 1;
+      const newBest = P.score > P.best;
+      if (newBest) { P.best = P.score; localStorage.setItem('neondrift_best', String(P.best)); el.best.textContent = String(P.best); }
+      el.flash.style.opacity = 0.85;
+      setTimeout(() => { el.flash.style.opacity = 0; }, 160);
+      el.endTitle.textContent = newBest ? 'NEW BEST!' : 'CRASHED';
+      el.endText.textContent = `Score ${P.score} · ${Math.round(P.dist)} m ridden · ${P.orbsGot} orbs${newBest ? ' · a new best!' : ''}`;
+      setTimeout(() => { if (P.over) el.end.classList.remove('hide'); }, 420);
+      if (AC) { beep(220, 0.5, 'sawtooth', 0.16, 40); }
+    }
+    el.go.addEventListener('click', () => { initAudio(); reset(); });
+    el.again.addEventListener('click', () => { initAudio(); reset(); });
+
+    // ---------- input ----------
+    function shift(dir) {
+      if (!P.running) return;
+      const nl = Math.max(0, Math.min(2, P.lane + dir));
+      if (nl !== P.lane) { P.lane = nl; if (AC) beep(520, 0.07, 'triangle', 0.05, 760); }
+    }
+    window.addEventListener('keydown', (e) => {
+      if (e.code === 'ArrowLeft' || e.code === 'KeyA') { shift(-1); e.preventDefault(); }
+      else if (e.code === 'ArrowRight' || e.code === 'KeyD') { shift(1); e.preventDefault(); }
+      else if ((e.code === 'Space' || e.code === 'Enter') && !P.running) { initAudio(); reset(); }
+    });
+    let touchX = 0, touchActive = false;
+    renderer.domElement.addEventListener('pointerdown', (e) => { touchActive = true; touchX = e.clientX; initAudio(); });
+    renderer.domElement.addEventListener('pointerup', (e) => {
+      if (!touchActive) return; touchActive = false;
+      const dx = e.clientX - touchX;
+      if (Math.abs(dx) > 24) shift(dx > 0 ? 1 : -1);
+      else shift(e.clientX < window.innerWidth / 2 ? -1 : 1);
+    });
+
+    // ---------- spawning ----------
+    function spawnRow(z) {
+      // 1 or 2 walls, never all 3 lanes
+      const blocked = Math.random() < 0.42 ? 2 : 1;
+      const lanes = [0, 1, 2].sort(() => Math.random() - 0.5);
+      for (let i = 0; i < blocked; i++) {
+        const o = obstacles.find(o => !o.active);
+        if (!o) break;
+        o.active = true; o.lane = lanes[i]; o.z = z;
+        o.g.position.set(LANES[o.lane], 0, z); o.g.visible = true;
+      }
+      // orb in a free lane, sometimes
+      const free = [0, 1, 2].filter(l => !lanes.slice(0, blocked).includes(l));
+      if (free.length && Math.random() < 0.75) {
+        const orb = orbs.find(o => !o.active);
+        if (orb) { orb.active = true; orb.lane = free[Math.floor(Math.random() * free.length)]; orb.z = z - 4 - Math.random() * 6; orb.m.position.set(LANES[orb.lane], 1.15, orb.z); orb.m.visible = true; }
+      }
+    }
+
+    // ---------- update ----------
+    function update(dt) {
+      P.time += dt;
+      // grid scroll
+      const gz = (P.dist % GRID_CELL);
+      grid.position.z = gz;
+      glowMat.opacity = 0.28 + Math.sin(P.time * 2.2) * 0.1;
+      sun.intensity = 50 + Math.sin(P.time * 6) * 12;
+
+      // trail always fades
+      for (const t of trail) {
+        if (t.life > 0) {
+          t.life -= dt;
+          t.mesh.material.opacity = Math.max(0, t.life / 0.55) * 0.85;
+          t.mesh.position.z += P.running ? P.speed * dt * 0.4 : 0;
+          if (t.life <= 0) t.mesh.visible = false;
+        }
+      }
+
+      if (!P.running) {
+        if (P.over) {
+          P.shake = Math.max(0, P.shake - dt * 1.6);
+          bike.position.x += (0 - bike.position.x) * Math.min(1, dt * 4);
+        }
+        return;
+      }
+
+      P.speed = Math.min(36, P.speed + dt * 0.32);
+      P.dist += P.speed * dt;
+      P.score = Math.floor(P.dist) + P.orbsGot * 15;
+
+      // bike steering + lean
+      const tx = LANES[P.lane];
+      const dx = tx - P.x;
+      P.x += dx * Math.min(1, dt * 11);
+      bike.position.set(P.x, 0.04 + Math.sin(P.time * 18) * 0.025, 0);
+      bike.rotation.z = Math.max(-0.5, Math.min(0.5, -dx * 0.55));
+      bike.rotation.y = Math.max(-0.35, Math.min(0.35, -dx * 0.35));
+      camera.position.x = P.x * 0.3;
+      camera.lookAt(P.x * 0.35, 1.0, -9);
+
+      // light trail
+      trailT -= dt;
+      if (trailT <= 0) {
+        trailT = 0.035;
+        const t = trail.find(t => t.life <= 0);
+        if (t) { t.life = 0.55; t.mesh.visible = true; t.mesh.position.set(P.x, 0.04, 1.35); t.mesh.material.opacity = 0.85; }
+      }
+
+      // walls move toward the bike
+      const dir = P.speed * dt;
+      for (const o of obstacles) {
+        if (!o.active) continue;
+        o.z += dir; o.g.position.z = o.z;
+        if (o.z > 6) { o.active = false; o.g.visible = false; continue; }
+        if (Math.abs(o.z) < 1.45 && o.lane === P.lane) {
+          const hitX = Math.abs(P.x - LANES[o.lane]);
+          if (hitX < 1.15) { endGame(); return; }
+        }
+      }
+      // orbs
+      for (const o of orbs) {
+        if (!o.active) continue;
+        o.z += dir; o.m.position.z = o.z;
+        o.m.rotation.y += dt * 3.2; o.m.rotation.x += dt * 1.7;
+        o.m.position.y = 1.15 + Math.sin(P.time * 4 + o.ph) * 0.12;
+        if (o.z > 6) { o.active = false; o.m.visible = false; continue; }
+        if (Math.abs(o.z) < 1.3 && o.lane === P.lane) {
+          o.active = false; o.m.visible = false; P.orbsGot++; P.score += 15;
+          P.speed = Math.min(36, P.speed + 0.5);
+          const d = new THREE.PointLight(0x2ef2ff, 24, 9, 1.5); d.position.set(LANES[o.lane], 1.3, 0); scene.add(d);
+          setTimeout(() => scene.remove(d), 120);
+          if (AC) { beep(880, 0.09, 'triangle', 0.09, 1320); }
+        }
+      }
+
+      // spawn ahead
+      P.spawnZ += dir;
+      if (P.spawnZ > -34) {
+        spawnRow(P.spawnZ);
+        P.spawnZ -= 9 + Math.random() * 7 + P.speed * 0.18;
+      }
+
+      // camera shake on crash only
+      if (P.shake > 0) {
+        P.shake = Math.max(0, P.shake - dt * 1.6);
+        camera.position.x += (Math.random() - 0.5) * 0.4 * P.shake;
+        camera.position.y = 4.6 + (Math.random() - 0.5) * 0.3 * P.shake;
+      } else camera.position.y += (4.6 - camera.position.y) * Math.min(1, dt * 5);
+
+      el.score.textContent = String(P.score);
+      el.spd.textContent = String(Math.round(P.speed));
+    }
+
+    // ---------- loop ----------
+    const clock = new THREE.Clock();
+    renderer.setAnimationLoop(() => {
+      const dt = Math.min(clock.getDelta(), 0.05);
+      update(dt);
+      renderer.render(scene, camera);
+    });
+
+    window.addEventListener('resize', () => {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // ?autostart skips the start screen (also lets a link jump straight in)
+    if (location.hash === '#play') { initAudio(); reset(); }
+  </script>
+</body>
+</html>
